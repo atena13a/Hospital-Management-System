@@ -1,14 +1,15 @@
 from flask import Flask, request, jsonify, session
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
+from config import Config
 import sqlite3
-import os
 
 app = Flask(__name__)
+app.config.from_object(Config)
 
-app.secret_key = os.environ.get("SECRET_KEY")
-if not app.secret_key:
+if not app.config["SECRET_KEY"]:
     raise RuntimeError("SECRET_KEY must be configured")
+
 
 DATABASE = "hospital.db"
 
@@ -17,21 +18,6 @@ def get_db():
     db = sqlite3.connect(DATABASE)
     db.row_factory = sqlite3.Row
     return db
-
-
-def role_required(*roles):
-    def decorator(func):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            if "user_id" not in session:
-                return jsonify({"error": "Unauthorized"}), 401
-
-            if session.get("role") not in roles:
-                return jsonify({"error": "Forbidden"}), 403
-
-            return func(*args, **kwargs)
-        return wrapper
-    return decorator
 
 
 def initialize_database():
@@ -50,19 +36,38 @@ def initialize_database():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 medical_info TEXT,
-                doctor_id INTEGER
+                doctor_id INTEGER,
+                user_id INTEGER UNIQUE
             )
         """)
 
 
+def role_required(*roles):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            if "user_id" not in session:
+                return jsonify({"error": "Unauthorized"}), 401
+
+            if session.get("role") not in roles:
+                return jsonify({"error": "Forbidden"}), 403
+
+            return func(*args, **kwargs)
+        return wrapper
+    return decorator
+
+
 @app.route("/")
 def home():
-    return jsonify({"message": "Hospital Management System"})
+    return jsonify({
+        "message": "Hospital Management System is running"
+    })
 
 
 @app.route("/register", methods=["POST"])
 def register():
     data = request.get_json() or {}
+
     username = data.get("username", "").strip()
     password = data.get("password", "")
 
@@ -72,7 +77,8 @@ def register():
     try:
         with get_db() as db:
             db.execute(
-                "INSERT INTO users (username, password, role) VALUES (?, ?, ?)",
+                """INSERT INTO users (username, password, role)
+                   VALUES (?, ?, ?)""",
                 (username, generate_password_hash(password), "Member")
             )
     except sqlite3.IntegrityError:
@@ -106,7 +112,7 @@ def login():
 @app.route("/logout", methods=["POST"])
 def logout():
     session.clear()
-    return jsonify({"message": "Logged out"})
+    return jsonify({"message": "Logged out successfully"})
 
 
 @app.route("/patients", methods=["GET"])
@@ -129,14 +135,12 @@ def get_patients():
 
         else:
             patients = db.execute(
-                """SELECT p.id, p.name, p.medical_info
-                   FROM patients p
-                   JOIN users u ON u.id = p.id
-                   WHERE u.id = ?""",
+                """SELECT id, name, medical_info FROM patients
+                   WHERE user_id = ?""",
                 (session["user_id"],)
             ).fetchall()
 
-    return jsonify([dict(p) for p in patients])
+    return jsonify([dict(patient) for patient in patients])
 
 
 @app.route("/patients", methods=["POST"])
@@ -144,22 +148,25 @@ def get_patients():
 def add_patient():
     data = request.get_json() or {}
 
-    if not data.get("name"):
+    name = data.get("name", "").strip()
+
+    if not name:
         return jsonify({"error": "Patient name required"}), 400
 
     with get_db() as db:
         db.execute(
-            """I
-            NSERT INTO patients (name, medical_info, doctor_id)
-               VALUES (?, ?, ?)""",
+            """INSERT INTO patients
+               (name, medical_info, doctor_id, user_id)
+               VALUES (?, ?, ?, ?)""",
             (
-                data["name"],
+                name,
                 data.get("medical_info", ""),
-                session["user_id"]
+                session["user_id"] if session["role"] == "Manager" else None,
+                data.get("user_id")
             )
         )
 
-    return jsonify({"message": "Patient added"}), 201
+    return jsonify({"message": "Patient added successfully"}), 201
 
 
 if __name__ == "__main__":
